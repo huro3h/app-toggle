@@ -1,15 +1,6 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# app-toggle のセットアップ。
-#   0. check-requirements.sh で動作環境を確かめる(足りなければ何もせずに止まる)。
-#   1. app-toggle-daemon.swift を build/ にコンパイルする。
-#   2. LaunchAgent の plist をテンプレートから生成して読み込ませる。
-#      plist には daemon と設定ファイルの絶対パスが要るので、静的ファイルでは持ち運べない。
-#   3. PATH の通ったディレクトリに TUI(app-toggle.rb)へのシンボリックリンクを app-toggle として張る。
-#
-#   exit 0 = OK / 2 = エラー
-
 require 'optparse'
 require 'open3'
 require 'fileutils'
@@ -25,8 +16,6 @@ CONFIG    = File.join(TOOL_ROOT, 'app-toggle.json')
 DEST      = File.join(Dir.home, 'Library', 'LaunchAgents', "#{LABEL}.plist")
 LOG       = File.join(Dir.home, 'Library', 'Logs', 'app-toggle.log')
 
-# リンクを置く先の候補(優先順)。PATH を総当たりしないのは、rbenv の shims などが
-# 書き込み可能なまま先頭に来ており、そこへ置くと rehash で消えるから。
 LINK_CANDIDATES = ['/opt/homebrew/bin', '/usr/local/bin', File.join(Dir.home, 'bin')].freeze
 
 def die(msg, code = 2) = (warn "error: #{msg}"; exit code)
@@ -50,10 +39,9 @@ uid = Process.uid
 dir = opts[:no_link] ? nil : link_dir
 link = dir && File.join(dir, 'app-toggle')
 
-# 自分が張ったリンクだけを消す。同名の別物を巻き込まないため実体を確認する。
 def our_link?(link)
   link && File.symlink?(link) && File.realpath(link) == TUI
-rescue Errno::ENOENT # 壊れたリンク
+rescue Errno::ENOENT
   false
 end
 
@@ -71,8 +59,6 @@ if opts[:uninstall]
   exit 0
 end
 
-# ビルドや常駐の登録を始める前に、必要なものが揃っているかを確かめる。ドライランでも走らせ、
-# 足りないものがあれば先に分かるようにする。結果はスクリプトがそのまま表示する。
 die('動作環境が揃っていません(上の NG を参照)') unless system(CHECK)
 puts
 
@@ -111,9 +97,6 @@ File.write(DEST, plist)
 _, err, st = Open3.capture3('plutil', '-lint', DEST)
 die("plist が不正です: #{err}") unless st.success?
 
-# 既存があれば外してから読み込む。ビルドし直した daemon に入れ替えるためにも必要。
-# bootout は外し終わる前に戻ることがあり、すぐ bootstrap すると
-# "Bootstrap failed: 5: Input/output error" になる(実際に踏んだ)。消えるまで待つ。
 Open3.capture3('launchctl', 'bootout', "gui/#{uid}/#{LABEL}")
 deadline = Time.now + 5
 while Time.now < deadline
@@ -130,7 +113,6 @@ puts "LaunchAgent を読み込みました: #{LABEL}"
 if link.nil?
   puts "PATH へのリンクは作りませんでした #{link_note}"
 elsif File.exist?(link) && !our_link?(link)
-  # 別物を黙って上書きすると気付けないので、消さずに知らせるだけにする。
   warn "警告: #{link} が既にあるためリンクを作りませんでした"
 else
   File.delete(link) if File.symlink?(link) || File.exist?(link)

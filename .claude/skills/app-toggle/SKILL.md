@@ -17,7 +17,7 @@ description: アプリごとのショートカットキーで表示・隠すを�
 | `setup.rb` | Ruby | `swiftc` でビルド → plist 生成 → `launchctl bootstrap` → PATH リンク |
 
 - launchd が起動するのは**コンパイル済みバイナリ**(`build/`、git 管理外)で、Ruby は介さない。
-  app-respawn が踏んだ「rbenv で Ruby を上げると TCC の許可が切れる」問題がそもそも起きない
+  「rbenv で Ruby を上げると TCC の許可が切れる」問題(app-respawn にある)がそもそも起きない
 - **キー指定の解釈は daemon だけが持つ。** TUI は `app-toggle-daemon --parse SPEC` を呼んで
   「正規形<TAB>表示」を受け取る。キー表を Ruby にも持つと片方だけ直してずれるため
 - TUI は保存後に `launchctl kill SIGHUP` を送り、daemon が書く `読み込み完了:` の行が出るまで
@@ -27,7 +27,7 @@ description: アプリごとのショートカットキーで表示・隠すを�
 
 **Carbon の `RegisterEventHotKey` を使う。許可が一切要らない**のが決め手。
 CGEventTap や `NSEvent.addGlobalMonitorForEvents` はアクセシビリティ/入力監視の許可が要るうえ、
-ターミナルや launchd 経由だと許可の主体がややこしい(app-respawn で責任プロセス問題を踏んだ)。
+ターミナルや launchd 経由だと許可の主体がややこしい(app-respawn の責任プロセス問題と同じ)。
 
 - 他のアプリが同じ組み合わせを先に登録していると `-9878`(`eventHotKeyExistsErr`)。
   ログに `NG ... 他のアプリが使用中` と出る
@@ -44,8 +44,8 @@ CGEventTap や `NSEvent.addGlobalMonitorForEvents` はアクセシビリティ/�
 > [!NOTE]
 > macOS 14 以降は「協調的アクティベーション」で、前面でないプロセスからの `activate` が拒否されうる。
 > `.prohibited`(Dock 無し)の launchd 常駐から `openApplication` で前面化できることは、
-> 2026-11-02 に launchd 配下で実測済み(合成キー入力で 起動→隠す→表示→隠す を確認)。
-> 手動実行だけで確かめないこと(app-respawn の教訓)。
+> launchd 配下で実測済み(合成キー入力で 起動→隠す→表示→隠す を確認)。
+> 手動実行と launchd 配下では振る舞いが変わりうるので、手動実行だけで確かめないこと(app-respawn と同じ注意)。
 
 ## launch-indicator への知らせ
 
@@ -54,7 +54,7 @@ CGEventTap や `NSEvent.addGlobalMonitorForEvents` はアクセシビリティ/�
 `openApplication` が失敗したら `local.launch-indicator.didFail` を送る。
 
 - 理由: launch-indicator は NSWorkspace の willLaunch で表示を始めるが、`openApplication` から
-  willLaunch までに macOS の検証などで間があることがあり、キーを押してもしばらくバナーが出なかった(2026-11-10)
+  willLaunch までに macOS の検証などで間があることがあり、それを待つとキーを押してもしばらくバナーが出ないため
 - **`deliverImmediately: true` で送る。** 受け手は前面に出ない常駐なので、既定では配送を後回しにされうる
 - 表示名はファイル名から `.app` を除いたもの。素のバイナリからは「計算機」のような言語ごとの名前が取れない
   (`FileManager.displayName` も `localizedNameKey` も `Calculator.app` を返し、InfoPlist.strings を引いても
@@ -82,12 +82,12 @@ IDE のようにショートカットが多いアプリと衝突させないた�
   launchd から起動する素のバイナリでは使えない。さらに、消えるまでの時間を指定できない
 - `NSPanel` を `.borderless` + `.nonactivatingPanel` で作り、`orderFrontRegardless()` で出す。
   前面のアプリを奪わず、`ignoresMouseEvents` でクリックも素通しする
-- **活性化ポリシーは `.accessory`。** 最初は `.prohibited` にしていたが、こちらはウィンドウを出せない。
+- **活性化ポリシーは `.accessory`。** `.prohibited` ではウィンドウを出せない。
   `.accessory` でも Dock には出ず、自分から前面に出ることもないので見た目は変わらない
 - 立て続けに切り替わったときは、表示を差し替えてタイマーを数え直す
 - 文字色と 1px の枠線は無効化=赤・有効化=緑(枠は `layer.borderColor` を表示のたびに塗り替える)。背景が暗いので `systemRed` / `systemGreen` より明るい値を直書きしている
-- **確認には `screencapture` ではなくウィンドウ一覧を使う。** 2026-11-02 の確認では、パネルは
-  実際に画面に出ていた(ユーザーが目視で確認)のに、`screencapture -x` の画像には写らなかった。
+- **確認には `screencapture` ではなくウィンドウ一覧を使う。** パネルが
+  実際に画面に出ていても、`screencapture -x` の画像には写らない。
   `CGWindowListCopyWindowInfo([.optionOnScreenOnly], ...)` で、所有者が `app-toggle-daemon` の
   ウィンドウを探すほうが確実(表示直後にあり、1.2秒後に消えていれば正しい)
 
@@ -96,8 +96,7 @@ IDE のようにショートカットが多いアプリと衝突させないた�
 `ctrl+opt+t` のように書く。**押して記録する方式にしなかった**のは、ターミナルの TUI には
 ⌘ を含む組み合わせが届かないため(ターミナルが先に使う)。正規形は ⌃⌥⇧⌘ の順(Apple のメニュー表記と同じ)。
 
-- 修飾なしは F キー(`f\d+`)だけ許す。最初 `hasPrefix("f")` で判定していて、
-  素の `f` が通ってしまうバグがあった
+- 修飾なしは F キー(`f\d+`)だけ許す。`hasPrefix("f")` で判定すると素の `f` が通ってしまうので、正規表現で全体を見る
 - 仮想キーコードは物理位置。`kVK_ANSI_*` は US 刻印の名前だが、JIS 配列でも英数字の位置は同じ。
   JIS 固有は `eisu` / `kana` だけ足してある
 
@@ -107,7 +106,7 @@ IDE のようにショートカットが多いアプリと衝突させないた�
 
 - **sh で書いている。** Ruby が古い・無い状態でも結果を出したいため。`/bin/bash` は 3.2 なので新しい機能は使わない。
   バージョン比較は `sort -V`
-- **Ruby は 4 以上を要件にした(3 以下はサポート対象外)。** 2026-11-02 にユーザーが決めた。
+- **Ruby は 4 以上を要件にしている(3 以下はサポート対象外)。**
   コード上は Ruby 3.0 の1行 `def` が最も新しい構文だが、動作を確かめる範囲を絞るため。
   `setup.rb` は Ruby 3 なら読み込めるので、チェックの NG まで表示される。2.x では構文エラーで止まるが、対象外なので構わない
 - 確かめるのは TUI が使う「PATH で最初に見つかる `ruby`」。daemon はバイナリなので Ruby に依存しない
@@ -121,12 +120,12 @@ IDE のようにショートカットが多いアプリと衝突させないた�
   Xcode のライセンス未同意として、`sudo xcodebuild -license accept` を案内する(Xcode.app を使っている場合だけ起きる)
 - Homebrew は任意(リンク先の候補になるだけ)なので、NG ではなく情報として出す
 - 失敗時の確認: 偽の `ruby`(`printf 3.3.6` するだけ)を PATH の先頭に置き、本物の ruby で `setup.rb --apply` を実行する。
-  Swift も同様に、`--version` で古い版を名乗る偽の `swiftc`、ライセンスのエラーを返す偽の `swiftc` で確かめた
+  Swift も同様に、`--version` で古い版を名乗る偽の `swiftc`、ライセンスのエラーを返す偽の `swiftc` で確かめてある
 
 ## setup.rb の入れ替え
 
 `launchctl bootout` は外し終わる前に戻ることがあり、すぐ `bootstrap` すると
-`Bootstrap failed: 5: Input/output error` で失敗する(2026-11-02 に、連続して `--apply` したときに踏んだ)。
+`Bootstrap failed: 5: Input/output error` で失敗する(連続して `--apply` すると起きる)。
 `launchctl print` が失敗する(=外れた)まで最大5秒待ってから読み込む。
 
 ## TUI の操作キー
@@ -146,8 +145,8 @@ IDE のようにショートカットが多いアプリと衝突させないた�
   で合成キーを送る(⌃⌥⇧F19 なら実利用と衝突しない)。前面アプリは System Events の
   `frontmost` で確かめる。テスト対象は電卓など無害なアプリにし、元から起動していなかったものは終わらせる
 - TUI: Ruby の `PTY.spawn` で操作する。エスケープシーケンスは1バイトずつ送らない(app-respawn と同じ注意)
-- **本番の常駐で試すときは、普段使うキーを割り当てない。** 開発中にテストで `ctrl+t` を割り当て、
-  一時的に Ctrl+T がシステム全体で奪われた
+- **本番の常駐で試すときは、普段使うキーを割り当てない。** 割り当てたキーはシステム全体で奪われる
+  (テストで `ctrl+t` を割り当てると、その間 Ctrl+T がどのアプリでも効かなくなる)
 
 ## リリース
 

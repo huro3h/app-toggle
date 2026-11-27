@@ -1,13 +1,6 @@
 #!/usr/bin/env ruby
 # frozen_string_literal: true
 
-# app-toggle
-#   アプリごとのショートカットキーを対話的に割り当てる。割り当ては app-toggle.json に保存し、
-#   常駐している app-toggle-daemon(Swift)に SIGHUP を送って読み直させる。
-#   ホットキーの登録と、表示・隠すの切り替えそのものは daemon が行う。
-#
-#   exit 0 = OK / 2 = エラー
-
 require 'optparse'
 require 'json'
 require 'open3'
@@ -15,12 +8,10 @@ require 'open3'
 Encoding.default_external = Encoding::UTF_8
 Encoding.default_internal = nil
 
-# リリース時はこことタグ(注釈付き・v なしの数字のみ)と CHANGELOG.md を揃える。
 VERSION = '1.3.0'
 
 def utf8(str) = str.to_s.dup.force_encoding(Encoding::UTF_8).scrub
 
-# PATH に置く app-toggle はシンボリックリンクなので、realpath を挟んでから隣のファイルを探す。
 SELF = File.realpath(__FILE__)
 TOOL_ROOT = File.dirname(SELF)
 
@@ -28,7 +19,6 @@ CONFIG_PATH = ENV.fetch('APP_TOGGLE_CONFIG', File.join(TOOL_ROOT, 'app-toggle.js
 DAEMON = File.join(TOOL_ROOT, 'build', 'app-toggle-daemon')
 LABEL = 'local.app-toggle'
 LOG = File.join(Dir.home, 'Library', 'Logs', 'app-toggle.log')
-# daemon が読み直しを終えたときに出す行。文言は app-toggle-daemon.swift の reload と揃える。
 RELOAD_DONE = '読み込み完了:'
 
 def die(msg, code = 2)
@@ -47,8 +37,6 @@ rescue JSON::ParserError => e
   die("設定ファイルが JSON として読めません: #{CONFIG_PATH} (#{e.message})")
 end
 
-# キー指定の解釈は daemon に任せる。Ruby 側に同じキー表を持つと、片方だけ直してずれるため。
-# 返り値は [正規形, 表示] か、解釈できなければ [nil, エラー文]。
 def parse_spec(spec)
   out, err, st = Open3.capture3(DAEMON, '--parse', spec)
   return [nil, utf8(err).strip] unless st.success?
@@ -56,15 +44,10 @@ def parse_spec(spec)
   utf8(out).strip.split("\t", 2)
 end
 
-# ---- 常駐への反映 ------------------------------------------------------------
-
 def agent_loaded?
   system('launchctl', 'print', "gui/#{Process.uid}/#{LABEL}", out: File::NULL, err: File::NULL)
 end
 
-# SIGHUP を送り、daemon がログに書く登録結果を拾って見せる。登録に失敗するのは主に
-# 他のアプリが同じ組み合わせを先に掴んでいるときで、
-# それは daemon が実際に登録を試みるまで分からない。
 def reload_daemon
   unless agent_loaded?
     puts '  常駐していないため、まだ反映されていません。./setup.rb --apply で常駐させてください。'
@@ -90,13 +73,9 @@ def reload_daemon
   end
 
   puts '  常駐に反映しました:'
-  # 先頭の日時は要らないので落とす("2026-11-02 12:34:56 " の20文字)。
   lines.each { |l| puts "    #{l.sub(/\A\S+ \S+ /, '')}" }
 end
 
-# ---- アプリの列挙(app-respawn の --config と同じやり方) -----------------------
-
-# CoreServices を入れるのは Finder がそこにいるため。~/Applications は Chrome の PWA などが入る。
 APP_DIRS = [
   '/Applications',
   '/System/Applications',
@@ -104,13 +83,11 @@ APP_DIRS = [
   File.join(Dir.home, 'Applications')
 ].freeze
 
-# メニューバー常駐やデーモンは前面に出すウィンドウを持たないので一覧に出さない。
 def background_only?(info)
   %w[1 true].include?(info['LSUIElement'].to_s) ||
     %w[1 true].include?(info['LSBackgroundOnly'].to_s)
 end
 
-# Info.plist は1回の plutil でまとめて JSON にする。キーごとに -extract を呼ぶと遅い。
 def app_info(path)
   plist = File.join(path, 'Contents', 'Info.plist')
   return nil unless File.exist?(plist)
@@ -128,13 +105,11 @@ rescue JSON::ParserError
   nil
 end
 
-# System Events を使わないので、割り当てを編集するだけで自動化の許可ダイアログが出ることはない。
 def installed_apps
   seen = {}
   APP_DIRS.each do |dir|
     next unless File.directory?(dir)
 
-    # 深く辿らないのは Xcode.app のように内部へ大量の .app を抱えるアプリがあるため。
     ['*.app', '*/*.app', '*/*/*.app'].each do |pat|
       Dir.glob(File.join(dir, pat)).each do |path|
         next unless File.directory?(path)
@@ -155,7 +130,6 @@ rescue StandardError
   []
 end
 
-# 全角を2桁として数える。日本語名のアプリが混ざると桁が崩れるため。
 WIDE_CHAR = /[\p{Hiragana}\p{Katakana}\p{Han}\p{Hangul}　-〿！-｠]/
 def dwidth(str) = str.each_char.sum { |c| c.match?(WIDE_CHAR) ? 2 : 1 }
 
@@ -165,9 +139,6 @@ def dpad(str, width)
   s + (' ' * (width - dwidth(s)))
 end
 
-# ---- 対話設定 ----------------------------------------------------------------
-
-# 矢印キー("\e[A")と Esc 単独は先頭が同じなので、続きが即座に来ているかで見分ける。
 ESC_SEQ_WAIT = 0.1
 
 def read_escape_seq
@@ -179,8 +150,6 @@ def read_escape_seq
   $stdin.getch
 end
 
-# 印字文字は全て検索クエリ(とキー指定の入力)に吸われるので、操作は制御キーに割り当てる。
-# 保存を Enter にしないのは、Enter をアプリへの割り当てに使っているため。
 KEY_CTRL_C = 3
 KEY_CTRL_D = 4
 KEY_BS     = 8
@@ -188,7 +157,7 @@ KEY_LF     = 10
 KEY_CR     = 13
 KEY_CTRL_N = 14
 KEY_CTRL_P = 16
-KEY_CTRL_S = 19 # raw モードでは IXON が外れるので、端末のフロー制御に食われない
+KEY_CTRL_S = 19
 KEY_CTRL_U = 21
 KEY_CTRL_X = 24
 KEY_ESC    = 27
@@ -211,9 +180,8 @@ def run_tui
   die('インストール済みアプリを1件も検出できませんでした') if apps.empty?
 
   cfg = load_config
-  # bundle id → 正規形のキー指定。1アプリにつき1つ。
   keys = {}
-  display = {} # 正規形 → 表示(⌃⌥T)。daemon への問い合わせを1回で済ませるための控え
+  display = {}
   broken = []
   cfg['hotkeys'].each do |h|
     canonical, shown = parse_spec(h['key'].to_s)
@@ -225,11 +193,9 @@ def run_tui
     end
   end
 
-  # 前面にある間はホットキーを全部外すアプリ(IDE など、自前のショートカットが多いもの)。
   disabled = cfg['disabled_in'].dup
 
   known = apps.to_h { |a| [a[:bid], a] }
-  # 設定にあるのにディスクで見つからないアプリは、黙って消さず一覧に残す。
   missing = (keys.keys | disabled).reject { |b| known.key?(b) }
                                   .map { |b| { bid: b, name: '(アプリ未検出)', path: nil } }
   entries = missing + apps
@@ -238,7 +204,7 @@ def run_tui
   cursor = 0
   top = 0
   note = broken.empty? ? nil : "解釈できない割り当てを無視しました: #{broken.join(', ')}"
-  editing = nil # キー指定を入力中のアプリ { entry:, buf: }
+  editing = nil
   dirty = false
   action = :cancel
 
@@ -246,7 +212,6 @@ def run_tui
     loop do
       q = query.downcase
       pool = q.empty? ? entries : entries.select { |e| "#{e[:name]} #{e[:bid]}".downcase.include?(q) }
-      # 設定済み(割り当て・無効)を先頭にまとめる。並びは安定させたいので sort_by に元の位置を添える。
       list = pool.each_with_index.sort_by do |e, i|
         [keys.key?(e[:bid]) || disabled.include?(e[:bid]) ? 0 : 1, i]
       end.map(&:first)
@@ -301,7 +266,6 @@ def run_tui
           if canonical.nil?
             note = shown
           elsif (other = keys.find { |b, k| k == canonical && b != bid })
-            # 同じ組み合わせを2つ登録すると後の方が daemon で失敗するので、ここで止める。
             note = "#{shown} は既に #{known.dig(other[0], :name) || other[0]} に割り当てています"
           else
             keys[bid] = canonical
@@ -347,14 +311,13 @@ def run_tui
         case read_escape_seq
         when 'A' then cursor -= 1
         when 'B' then cursor += 1
-        when nil then break # Esc 単独 = 取消
+        when nil then break
         end
       when KEY_CTRL_P then cursor -= 1
       when KEY_CTRL_N then cursor += 1
       when KEY_DEL, KEY_BS then query = query[0..-2].to_s
       when KEY_CTRL_U then query = ''
       else
-        # 空白はアプリ名に含まれうるので検索に使える(app-respawn と違い space に役割が無い)。
         next unless ch.match?(/[[:print:]]/)
 
         query += ch
