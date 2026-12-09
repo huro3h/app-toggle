@@ -3,3 +3,4 @@ build/
 app-toggle.json
 
 .DS_Store
+.idea/
