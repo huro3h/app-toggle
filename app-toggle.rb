@@ -8,7 +8,7 @@ require 'open3'
 Encoding.default_external = Encoding::UTF_8
 Encoding.default_internal = nil
 
-VERSION = '1.3.0'
+VERSION = '1.4.0'
 
 def utf8(str) = str.to_s.dup.force_encoding(Encoding::UTF_8).scrub
 
@@ -158,6 +158,7 @@ KEY_CR     = 13
 KEY_CTRL_N = 14
 KEY_CTRL_P = 16
 KEY_CTRL_S = 19
+KEY_CTRL_T = 20
 KEY_CTRL_U = 21
 KEY_CTRL_X = 24
 KEY_ESC    = 27
@@ -194,6 +195,16 @@ def run_tui
   end
 
   disabled = cfg['disabled_in'].dup
+  toggle_key = nil
+  if cfg['toggle_key']
+    canonical, shown = parse_spec(cfg['toggle_key'].to_s)
+    if canonical
+      toggle_key = canonical
+      display[canonical] = shown
+    else
+      broken << "切替キー (#{cfg['toggle_key']}: #{shown})"
+    end
+  end
 
   known = apps.to_h { |a| [a[:bid], a] }
   missing = (keys.keys | disabled).reject { |b| known.key?(b) }
@@ -204,6 +215,9 @@ def run_tui
   cursor = 0
   top = 0
   note = broken.empty? ? nil : "解釈できない割り当てを無視しました: #{broken.join(', ')}"
+  if toggle_key && disabled.any?
+    note = '切替キーと「前面にある間は無効」は同時に使えません。どちらかを外してから保存してください'
+  end
   editing = nil
   dirty = false
   action = :cancel
@@ -224,7 +238,8 @@ def run_tui
 
       out = +"\e[H\e[J"
       out << "検索: #{query}#{editing ? ' ' : "\e[7m \e[0m"}   #{list.size}/#{entries.size}件" \
-             "   割り当て #{keys.size}件   無効 #{disabled.size}件#{dirty ? '   (未保存)' : ''}\r\n\r\n"
+             "   割り当て #{keys.size}件   無効 #{disabled.size}件   切替キー #{toggle_key ? display[toggle_key] : 'なし'}" \
+             "#{dirty ? '   (未保存)' : ''}\r\n\r\n"
       if list.empty?
         out << "  該当なし\r\n"
       else
@@ -241,10 +256,11 @@ def run_tui
       end
       out << "\r\n ● = 起動中   X = 前面にある間はショートカットを全て無効にする\r\n"
       if editing
-        out << " #{editing[:entry][:name]} のショートカット: #{editing[:buf]}\e[7m \e[0m\r\n"
+        target = editing[:entry] ? "#{editing[:entry][:name]} のショートカット" : '有効・無効の切替キー'
+        out << " #{target}: #{editing[:buf]}\e[7m \e[0m\r\n"
         out << " 例: ctrl+opt+t / cmd+shift+space / f13   Enter 決定(空なら解除)   Esc 戻る\r\n"
       else
-        out << " 上下 移動   Enter 割り当て   ^D 解除   ^X 無効の切替   ^S 保存   Esc 取消   ^U 検索クリア\r\n"
+        out << " 上下 移動   Enter 割り当て   ^D 解除   ^X 無効の切替   ^T 切替キー   ^S 保存   Esc 取消   ^U 検索クリア\r\n"
       end
       out << " #{note}\r\n" if note
       $stdout.print(out)
@@ -256,6 +272,27 @@ def run_tui
       if editing
         case ch.ord
         when KEY_CR, KEY_LF
+          unless editing[:entry]
+            if editing[:buf].strip.empty?
+              dirty = true if toggle_key
+              toggle_key = nil
+              editing = nil
+              next
+            end
+            canonical, shown = parse_spec(editing[:buf])
+            if canonical.nil?
+              note = shown
+            elsif (other = keys.find { |_, k| k == canonical })
+              note = "#{shown} は既に #{known.dig(other[0], :name) || other[0]} に割り当てています"
+            else
+              toggle_key = canonical
+              display[canonical] = shown
+              dirty = true
+              editing = nil
+            end
+            next
+          end
+
           bid = editing[:entry][:bid]
           if editing[:buf].strip.empty?
             dirty = true if keys.delete(bid)
@@ -267,6 +304,8 @@ def run_tui
             note = shown
           elsif (other = keys.find { |b, k| k == canonical && b != bid })
             note = "#{shown} は既に #{known.dig(other[0], :name) || other[0]} に割り当てています"
+          elsif canonical == toggle_key
+            note = "#{shown} は有効・無効の切替キーに使っています"
           else
             keys[bid] = canonical
             display[canonical] = shown
@@ -296,14 +335,27 @@ def run_tui
       when KEY_CTRL_X
         next unless entry
 
-        dirty = true
         if disabled.delete(entry[:bid])
+          dirty = true
           note = "無効を解除しました: #{entry[:name]}"
+        elsif toggle_key
+          note = '切替キーを設定している間は使えません(^T で切替キーを外すと指定できます)'
         else
+          dirty = true
           disabled << entry[:bid]
           note = "#{entry[:name]} が前面にある間は、ショートカットを全て無効にします"
         end
+      when KEY_CTRL_T
+        if disabled.any?
+          note = '「前面にある間は無効」を指定している間は使えません(^X で全て外すと設定できます)'
+        else
+          editing = { entry: nil, buf: toggle_key.to_s }
+        end
       when KEY_CTRL_S
+        if toggle_key && disabled.any?
+          note = '切替キーと「前面にある間は無効」は同時に使えません。どちらかを外してから保存してください'
+          next
+        end
         action = :save
         break
       when KEY_CTRL_C then break
@@ -334,8 +386,14 @@ def run_tui
 
   cfg['hotkeys'] = keys.map { |bid, key| { 'bundle_id' => bid, 'key' => key } }
   cfg['disabled_in'] = disabled
+  if toggle_key
+    cfg['toggle_key'] = toggle_key
+  else
+    cfg.delete('toggle_key')
+  end
   File.write(CONFIG_PATH, "#{JSON.pretty_generate(cfg)}\n")
-  puts "書き込みました: #{CONFIG_PATH} (割り当て #{keys.size}件 / 無効 #{disabled.size}件)"
+  puts "書き込みました: #{CONFIG_PATH} (割り当て #{keys.size}件 / 無効 #{disabled.size}件" \
+       "#{toggle_key ? " / 切替キー #{display[toggle_key]}" : ''})"
   reload_daemon
 end
 
@@ -348,6 +406,10 @@ def print_list
       _, shown = parse_spec(h['key'].to_s)
       puts "#{dpad(shown, 14)} #{h['bundle_id']}"
     end
+  end
+  if cfg['toggle_key']
+    _, shown = parse_spec(cfg['toggle_key'].to_s)
+    puts "\n有効・無効の切替キー: #{shown}"
   end
   return if cfg['disabled_in'].empty?
 

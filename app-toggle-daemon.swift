@@ -101,7 +101,8 @@ struct Config: Decodable {
   }
   let hotkeys: [Entry]
   let disabledIn: [String]?
-  enum CodingKeys: String, CodingKey { case hotkeys, disabledIn = "disabled_in" }
+  let toggleKey: String?
+  enum CodingKeys: String, CodingKey { case hotkeys, disabledIn = "disabled_in", toggleKey = "toggle_key" }
 }
 
 func toggle(_ bundleID: String) {
@@ -141,6 +142,10 @@ var registered: [EventHotKeyRef] = []
 var targets: [UInt32: String] = [:]
 var nextID: UInt32 = 1
 var suspendedBy: String?
+let toggleHotKeyID: UInt32 = 0
+var toggleSpec: KeySpec?
+var toggleRef: EventHotKeyRef?
+var manuallyDisabled = false
 
 func unregisterAll() {
   registered.forEach { UnregisterEventHotKey($0) }
@@ -251,13 +256,43 @@ func applyFrontmost(_ app: NSRunningApplication?) {
   }
 }
 
+func toggleEnabled() {
+  manuallyDisabled.toggle()
+  if manuallyDisabled {
+    unregisterAll()
+    log("一時停止: 切替キー")
+    showHUD("app-toggle 無効化", color: hudDisabledColor)
+  } else {
+    registerAll(verbose: false)
+    log("再開: 切替キー")
+    showHUD("app-toggle 有効化", color: hudEnabledColor)
+  }
+}
+
+func registerToggle(_ spec: KeySpec) -> Bool {
+  var ref: EventHotKeyRef?
+  let id = EventHotKeyID(signature: signature, id: toggleHotKeyID)
+  let status = RegisterEventHotKey(spec.keyCode, spec.modifiers, id, GetApplicationEventTarget(), 0, &ref)
+  guard status == noErr, let ref else {
+    let reason = status == OSStatus(eventHotKeyExistsErr) ? "他のアプリが使用中" : "登録に失敗"
+    log("NG \(spec.display) → 有効・無効の切り替え: \(reason) (\(status))")
+    return false
+  }
+  toggleRef = ref
+  log("OK \(spec.display) → 有効・無効の切り替え")
+  return true
+}
+
 func reload(configPath: String) {
   unregisterAll()
+  if let toggleRef { UnregisterEventHotKey(toggleRef) }
+  toggleRef = nil
+  toggleSpec = nil
   hotkeys.removeAll()
   disabledIn.removeAll()
   suspendedBy = nil
 
-  var config = Config(hotkeys: [], disabledIn: nil)
+  var config = Config(hotkeys: [], disabledIn: nil, toggleKey: nil)
   if FileManager.default.fileExists(atPath: configPath) {
     do {
       config = try JSONDecoder().decode(Config.self, from: Data(contentsOf: URL(fileURLWithPath: configPath)))
@@ -281,9 +316,34 @@ func reload(configPath: String) {
   }
   disabledIn = Set(config.disabledIn ?? [])
   failed += registerAll(verbose: true)
+
+  if let key = config.toggleKey {
+    switch parseSpec(key) {
+    case .failure(let err):
+      log("NG \(key) → 有効・無効の切り替え: \(err.message)")
+      failed += 1
+    case .success(let spec):
+      if let other = hotkeys.first(where: { $0.spec.keyCode == spec.keyCode && $0.spec.modifiers == spec.modifiers }) {
+        log("NG \(spec.display) → 有効・無効の切り替え: \(other.bundleID) と重複")
+        failed += 1
+      } else if registerToggle(spec) {
+        toggleSpec = spec
+      } else {
+        failed += 1
+      }
+    }
+  }
+  if toggleSpec != nil && !disabledIn.isEmpty {
+    log("NG disabled_in は toggle_key と同時に使えないため無視します")
+    disabledIn.removeAll()
+    failed += 1
+  }
+  if toggleSpec == nil { manuallyDisabled = false }
   if !disabledIn.isEmpty { log("無効にするアプリ: \(disabledIn.sorted().joined(separator: ", "))") }
+  if manuallyDisabled { log("切替キーで無効にしたままです(もう一度押すと有効に戻ります)") }
 
   log("読み込み完了: 登録 \(registered.count)件 / 失敗 \(failed)件 (\(configPath))")
+  if manuallyDisabled { unregisterAll() }
   applyFrontmost(NSWorkspace.shared.frontmostApplication)
 }
 
@@ -314,7 +374,11 @@ InstallEventHandler(GetApplicationEventTarget(), { _, event, _ in
   var hotkeyID = EventHotKeyID()
   GetEventParameter(event, EventParamName(kEventParamDirectObject), EventParamType(typeEventHotKeyID),
                     nil, MemoryLayout<EventHotKeyID>.size, nil, &hotkeyID)
-  if let bundleID = targets[hotkeyID.id] { toggle(bundleID) }
+  if hotkeyID.id == toggleHotKeyID {
+    toggleEnabled()
+  } else if let bundleID = targets[hotkeyID.id] {
+    toggle(bundleID)
+  }
   return noErr
 }, 1, &eventType, nil, nil)
 
